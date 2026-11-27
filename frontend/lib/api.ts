@@ -81,10 +81,45 @@ interface RequestOptions {
 }
 
 let unauthorizedHandler: (() => void) | null = null;
+let unavailableHandler: (() => void) | null = null;
 
 /** Registered by the session provider so any 401 ends the session. */
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
+}
+
+/** Registered by the service gate so a 0/502/503/504 can trigger a wake-up check. */
+export function setUnavailableHandler(handler: (() => void) | null): void {
+  unavailableHandler = handler;
+}
+
+export interface ServicesHealth {
+  gateway: boolean;
+  database: boolean;
+  governance: boolean;
+}
+
+/**
+ * Probes the gateway health endpoint, which also probes the database and the
+ * governance engine. On hosts that sleep idle services (e.g. Render's free
+ * plan) the request itself is what wakes them. Never throws.
+ */
+export async function checkServices(timeoutMs = 10_000): Promise<ServicesHealth> {
+  const down: ServicesHealth = { gateway: false, database: false, governance: false };
+  try {
+    const response = await fetch(buildUrl('/health'), {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body: unknown = await response.json();
+    if (!isRecord(body)) return down;
+    const ok = (part: unknown) => isRecord(part) && part.status === 'ok';
+    return { gateway: ok(body.gateway), database: ok(body.database), governance: ok(body.governance) };
+  } catch {
+    // Network failure, timeout, or a non-JSON page from a proxy while the host wakes up.
+    return down;
+  }
 }
 
 function buildUrl(path: string, query?: Query): string {
@@ -155,6 +190,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    unavailableHandler?.();
     throw new ApiError(0, 'Cannot reach the TrustGraph gateway. Check that it is running.');
   }
 
@@ -170,7 +206,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
   if (!response.ok) {
     if (response.status === 401 && !skipAuthRedirect) unauthorizedHandler?.();
-    throw new ApiError(response.status, messageFrom(response.status, parsed), parsed);
+    const error = new ApiError(response.status, messageFrom(response.status, parsed), parsed);
+    if (error.isUnavailable) unavailableHandler?.();
+    throw error;
   }
   return parsed as T;
 }

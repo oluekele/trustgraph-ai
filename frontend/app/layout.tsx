@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { ServiceGate } from '@/components/layout/ServiceGate';
 import { SessionProvider } from '@/lib/session';
 import './globals.css';
 
@@ -19,7 +20,9 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
   return (
     <html lang="en">
       <body>
-        <SessionProvider>{children}</SessionProvider>
+        <ServiceGate>
+          <SessionProvider>{children}</SessionProvider>
+        </ServiceGate>
       </body>
     </html>
   );
